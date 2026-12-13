@@ -1602,6 +1602,11 @@
     },
     "./cli-entry": "./openclaw.mjs"
   },
+  "pnpm": {
+    "overrides": {
+      "unicorn-magic": "^0.3.1"
+    }
+  },
   "scripts": {
     "android:assemble": "node --import ./scripts/tsx.mjs scripts/run-android-gradle.mts :app:assemblePlayDebug :wear:assembleDebug :wear-shared:assembleDebug",
     "android:assemble:third-party": "node --import ./scripts/tsx.mjs scripts/run-android-gradle.mts :app:assembleThirdPartyDebug",
