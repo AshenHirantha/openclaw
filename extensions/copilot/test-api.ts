@@ -12,6 +12,9 @@ import {
 import { createCopilotAgentHarness, type CopilotSessionBinding } from "./harness.js";
 import { createCopilotClientPool, type CopilotClientPool } from "./src/runtime.js";
 
+export { createCopilotAgentHarness };
+export { makeUserTurnRecorder } from "./src/attempt.test-support.js";
+
 export type CopilotSessionBindingForTest = CopilotSessionBinding;
 
 type CopilotSessionConfigProbe = {
@@ -46,23 +49,25 @@ function createProbeSession(params: {
   sessionId: string;
 }): CopilotSession {
   const listeners = new Map<string, Array<(event: SessionEvent) => void>>();
-  const session: CopilotSession = Object.assign(Object.create(CopilotSession.prototype), {
-    abort: async () => undefined,
-    disconnect: async () => undefined,
-    on(eventType: string, handler: (event: SessionEvent) => void) {
-      listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+  const session: CopilotSession = Object.assign(
+    Object.create(CopilotSession.prototype, { sessionId: { value: params.sessionId } }),
+    {
+      abort: async () => undefined,
+      disconnect: async () => undefined,
+      on(eventType: string, handler: (event: SessionEvent) => void) {
+        listeners.set(eventType, [...(listeners.get(eventType) ?? []), handler]);
+      },
+      send: async () => "sdk-user",
+      async sendAndWait() {
+        await params.onSend();
+        const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
+        for (const listener of listeners.get(event.type) ?? []) {
+          listener(event);
+        }
+        return event;
+      },
     },
-    send: async () => "sdk-user",
-    async sendAndWait() {
-      await params.onSend();
-      const event = createAssistantMessageEvent(`assistant-${params.sessionId}`);
-      for (const listener of listeners.get(event.type) ?? []) {
-        listener(event);
-      }
-      return event;
-    },
-    sessionId: params.sessionId,
-  });
+  );
   return session;
 }
 
@@ -276,9 +281,9 @@ function createNativePolicyPool(requests: NativeModelRequestProbe[]): CopilotCli
 
 /** Runs the real Copilot CLI and SDK against a deterministic model-layer request handler. */
 export function createNativeCopilotPolicyHarnessFixtureForTest(sessionStore: {
-  delete(key: string): boolean;
-  lookup(key: string): CopilotSessionBinding | undefined;
-  register(key: string, value: CopilotSessionBinding): void;
+  delete(key: string): Promise<boolean>;
+  lookup(key: string): Promise<CopilotSessionBinding | undefined>;
+  register(key: string, value: CopilotSessionBinding): Promise<void>;
 }) {
   const requests: NativeModelRequestProbe[] = [];
   const pool = createNativePolicyPool(requests);

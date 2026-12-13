@@ -15,12 +15,16 @@ projection. Part of the [Plugin hooks](/plugins/hooks) guide.
 
 Use `security.installPolicy` for operator-owned allow/warn/block decisions. That
 policy runs from OpenClaw config, covers CLI install and update paths, and
-fails closed when enabled but unavailable.
+blocks installation when enabled but unavailable.
 
 `before_install` is a plugin-runtime lifecycle hook. It can run after
 `security.installPolicy` in a process where plugin hooks have already been
 loaded, such as Gateway-backed install flows. Trusted official and bundled
 install paths can skip this hook; they still run the operator install policy.
+For skill dependency recipes, bundled skills and managed skills tracked by
+ClawHub skip the hook and the non-bundled-source warning. Local or untracked
+managed skills and skills from `skills.load.extraDirs` get the warning and
+run the hook when it is loaded.
 It is useful for plugin-owned observations, warnings, and compatibility checks,
 but it is not the primary enterprise or host security boundary for installs. The
 `builtinScan` field remains in the event payload for compatibility, but
@@ -29,7 +33,7 @@ is an empty `ok` result. Return additional findings or
 `{ block: true, blockReason }` to stop the install in that process.
 
 `block: true` is terminal. `block: false` is treated as no decision. Handler
-failures block the install fail-closed.
+failures block the install.
 
 ## Gateway lifecycle
 
@@ -37,6 +41,15 @@ Use `gateway_start` to start general plugin services and `gateway_stop` to
 clean up long-running resources. The cron scheduler can still be loading when
 `gateway_start` runs, so do not use it as the baseline signal for an external
 cron projection.
+
+Gateway hosts pass an optional `ctx.abortSignal` to `gateway_start`. It aborts
+when restart drain or Gateway close begins, before shutdown joins admitted work.
+Use it to stop periodic scheduling and prevent pending callbacks from rearming
+their timers. Check an already-aborted signal before starting work, and remove
+listeners when a service stops or reloads. Keep shared-resource disposal in
+`gateway_stop` or the service's `stop()` method so admitted work retains its
+dependencies until it settles. Plugin replacement and recovery start hooks receive
+the same Gateway drain lifetime; plugin-only replacement does not abort it.
 
 The legacy `api.on("deactivate", ...)` alias was removed in August 2026. Use
 `gateway_stop` for cleanup; see the
@@ -72,6 +85,20 @@ of `not-requested` | `delivered` | `not-delivered` | `unknown`. Removed events
 are post-commit: they fire only after durable deletion succeeds and still carry
 the deleted job snapshot so external schedulers can reconcile state.
 
+A failed `finished` event can include `agentTerminal`, a version 1 snapshot of
+content-free observations from the agent attempt selected by the native result
+owner. Its bounded fields describe agent success, terminal message role, final
+text state, error source, assistant stop reason, and observed media. The boolean
+observations use the strings `"true"`, `"false"`, and `"unknown"`. These are
+symptoms, not root-cause or permission classifications. Consumers must preserve
+unknown values and tolerate an absent snapshot, including on older hosts and
+harnesses that do not supply these observations.
+
+The snapshot is omitted after recovery, on successful or skipped runs, and when
+cancellation or another failure replaces the agent outcome. Never borrow it
+from an earlier callback, attempt, or cached reply. It is transient hook metadata;
+it does not add message content or change persisted run-history schemas.
+
 A `scheduled` event is post-commit: it fires only after a successful durable
 write changes an existing job's effective `nextRunAtMs`, excluding that job's
 explicit `added`, `updated`, or `removed` lifecycle event. The top-level
@@ -84,7 +111,7 @@ Keep OpenClaw as the source of truth for due checks and execution.
 ### Safe external cron projection
 
 Project a complete wake snapshot instead of forwarding cron event deltas. The
-external adapter's `replaceAll` operation must be atomic and idempotent, and it
+external adapter's `replaceAll` operation must be atomic and safe to repeat, and it
 must resolve only after the host has durably accepted the snapshot. It must
 also honor the supplied abort signal: if the signal aborts before durable
 acceptance, the adapter must not accept that snapshot.

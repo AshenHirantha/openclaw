@@ -1,5 +1,3 @@
-// Whatsapp plugin module implements durable receive behavior.
-import { createHash } from "node:crypto";
 import type { WAMessage } from "baileys";
 import {
   createChannelIngressMonitor,
@@ -7,6 +5,7 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -45,12 +44,11 @@ type WhatsAppIngressFacts = {
   laneKey: string;
 };
 
-function hashNamespacePart(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
-}
-
-function createWhatsAppDurableInboundMessageId(params: { remoteJid: string; id: string }): string {
-  return createHash("sha256").update(`${params.remoteJid}\n${params.id}`).digest("hex");
+export function createWhatsAppDurableInboundMessageId(params: {
+  remoteJid: string;
+  id: string;
+}): string {
+  return sha256Hex(`${params.remoteJid}\n${params.id}`);
 }
 
 function inspectWhatsAppIngressMessage(message: WAMessage): WhatsAppIngressFacts {
@@ -73,7 +71,7 @@ export type WhatsAppDurableInboundQueue = ChannelIngressQueue<WhatsAppDurableInb
 /** Account-scoped queue shared with the pre-drain WhatsApp receive journal. */
 export function createWhatsAppDurableInboundQueue(accountId: string): WhatsAppDurableInboundQueue {
   return getWhatsAppRuntime().state.openChannelIngressQueue<WhatsAppDurableInboundPayload>({
-    accountId: hashNamespacePart(accountId),
+    accountId: sha256Hex(accountId).slice(0, 24),
     stateDir: getWhatsAppRuntime().state.resolveStateDir(),
   });
 }
@@ -95,7 +93,6 @@ export function createWhatsAppIngressMonitor(params: {
   onError?: (error: unknown) => void;
   onActivityChange?: (active: boolean) => void;
   pollIntervalMs: number;
-  abortSignal?: AbortSignal;
 }) {
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
@@ -137,6 +134,8 @@ export function createWhatsAppIngressMonitor(params: {
       failedMaxEntries: 450,
     },
     drain: {
+      // Debounce candidates share a reply lane, but retain separate durable claims.
+      deferredLaneOccupancy: "release",
       resolveNonRetryableFailure: resolveWhatsAppIngressNonRetryableFailure,
       deriveLaneKey: (record) => {
         try {
@@ -149,7 +148,6 @@ export function createWhatsAppIngressMonitor(params: {
       },
       ...(params.onLog ? { onLog: params.onLog } : {}),
     },
-    ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     admissionMode: "while-running",
     createStoppedError: () => new Error("WhatsApp ingress monitor is stopped."),
     ...(params.onError ? { onError: params.onError } : {}),

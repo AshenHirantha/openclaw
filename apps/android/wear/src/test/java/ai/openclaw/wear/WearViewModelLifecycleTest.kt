@@ -5,9 +5,6 @@ import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,9 +34,9 @@ class WearViewModelLifecycleTest {
     runTest {
       Dispatchers.setMain(StandardTestDispatcher(testScheduler))
       val app = RuntimeEnvironment.getApplication() as WearApplication
-      val owner = TestViewModelStoreOwner()
-      val viewModel = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WearViewModel::class.java]
-      val client = viewModel.realtimeTalkClientForTest()
+      val owner = WearViewModelTestOwner(app)
+      val viewModel = owner.viewModel
+      val client = viewModel.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       val fixture = WearTalkTestFixture(app, client)
       try {
         (viewModel.talkTestField("loadJob") as? Job)?.cancel()
@@ -117,9 +114,9 @@ class WearViewModelLifecycleTest {
     runTest {
       Dispatchers.setMain(StandardTestDispatcher(testScheduler))
       val app = RuntimeEnvironment.getApplication() as WearApplication
-      val owner = TestViewModelStoreOwner()
-      val vm = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WearViewModel::class.java]
-      val client = vm.realtimeTalkClientForTest()
+      val owner = WearViewModelTestOwner(app)
+      val vm = owner.viewModel
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
       val fixture = WearTalkTestFixture(app, client)
       try {
         (vm.talkTestField("loadJob") as? Job)?.cancel()
@@ -134,7 +131,7 @@ class WearViewModelLifecycleTest {
         assertFalse(vm.state.value.talkBusy)
         assertFalse(vm.state.value.realtimeTalk.active)
         assertEquals(1, fixture.input.closes.get())
-        client.callTalkTestMethod("clearOutput", fixture.attempt, true)
+        client.callTalkTestMethod("clearOutput", fixture.attempt)
         assertFalse(client.isCapturing.value)
       } finally {
         owner.viewModelStore.clear()
@@ -145,10 +142,9 @@ class WearViewModelLifecycleTest {
   @Test
   fun recreatedViewModelGetsALiveTalkClientAfterThePreviousOneClears() {
     val app = RuntimeEnvironment.getApplication() as WearApplication
-    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(app)
-    val firstOwner = TestViewModelStoreOwner()
-    val firstViewModel = ViewModelProvider(firstOwner, factory)[WearViewModel::class.java]
-    val firstClient = firstViewModel.realtimeTalkClientForTest()
+    val firstOwner = WearViewModelTestOwner(app)
+    val firstViewModel = firstOwner.viewModel
+    val firstClient = firstViewModel.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
     val fixture = WearTalkTestFixture(app, firstClient)
     fixture.activate()
 
@@ -157,13 +153,13 @@ class WearViewModelLifecycleTest {
     assertEquals(1, fixture.output.closes.get())
     assertEquals(1, fixture.channelCloses.get())
 
-    val reopenedOwner = TestViewModelStoreOwner()
-    val reopenedViewModel = ViewModelProvider(reopenedOwner, factory)[WearViewModel::class.java]
-    val reopenedClient = reopenedViewModel.realtimeTalkClientForTest()
+    val reopenedOwner = WearViewModelTestOwner(app)
+    val reopenedViewModel = reopenedOwner.viewModel
+    val reopenedClient = reopenedViewModel.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
     try {
-      assertFalse(firstClient.scopeForTest().coroutineContext[Job]?.isActive == true)
+      assertFalse((firstClient.talkTestField("scope") as CoroutineScope).coroutineContext[Job]?.isActive == true)
       assertNotSame(firstClient, reopenedClient)
-      assertTrue(reopenedClient.scopeForTest().coroutineContext[Job]?.isActive == true)
+      assertTrue((reopenedClient.talkTestField("scope") as CoroutineScope).coroutineContext[Job]?.isActive == true)
     } finally {
       reopenedOwner.viewModelStore.clear()
     }
@@ -240,18 +236,17 @@ class WearViewModelLifecycleTest {
   @Test
   fun hidingAgentPulseCancelsTheSinglePoller() {
     val app = RuntimeEnvironment.getApplication() as WearApplication
-    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(app)
-    val owner = TestViewModelStoreOwner()
-    val viewModel = ViewModelProvider(owner, factory)[WearViewModel::class.java]
+    val owner = WearViewModelTestOwner(app)
+    val viewModel = owner.viewModel
     val pollJob = Job()
     try {
       viewModel.setAgentPulseVisibleForTest(true)
-      viewModel.setAgentPulsePollJobForTest(pollJob)
+      viewModel.setTalkTestField("agentPulsePollJob", pollJob)
 
       viewModel.setAgentPulseVisible(false)
 
       assertFalse(pollJob.isActive)
-      assertNull(viewModel.agentPulsePollJobForTest())
+      assertNull(viewModel.talkTestField("agentPulsePollJob") as? Job)
       assertFalse(viewModel.state.value.agentPulseLoading)
     } finally {
       owner.viewModelStore.clear()
@@ -261,27 +256,16 @@ class WearViewModelLifecycleTest {
   @Test
   fun clearingViewModelCancelsTheAgentPulsePoller() {
     val app = RuntimeEnvironment.getApplication() as WearApplication
-    val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(app)
-    val owner = TestViewModelStoreOwner()
-    val viewModel = ViewModelProvider(owner, factory)[WearViewModel::class.java]
+    val owner = WearViewModelTestOwner(app)
+    val viewModel = owner.viewModel
     val pollJob = Job()
-    viewModel.setAgentPulsePollJobForTest(pollJob)
+    viewModel.setTalkTestField("agentPulsePollJob", pollJob)
 
     owner.viewModelStore.clear()
 
     assertFalse(pollJob.isActive)
-    assertNull(viewModel.agentPulsePollJobForTest())
+    assertNull(viewModel.talkTestField("agentPulsePollJob") as? Job)
   }
-
-  private class TestViewModelStoreOwner : ViewModelStoreOwner {
-    override val viewModelStore = ViewModelStore()
-  }
-
-  private fun WearViewModel.realtimeTalkClientForTest(): WearRealtimeTalkClient =
-    javaClass.getDeclaredField("realtimeTalkClient").run {
-      isAccessible = true
-      get(this@realtimeTalkClientForTest) as WearRealtimeTalkClient
-    }
 
   private fun WearViewModel.setAgentPulseVisibleForTest(visible: Boolean) {
     javaClass.getDeclaredField("agentPulseVisible").run {
@@ -289,23 +273,4 @@ class WearViewModelLifecycleTest {
       setBoolean(this@setAgentPulseVisibleForTest, visible)
     }
   }
-
-  private fun WearViewModel.setAgentPulsePollJobForTest(job: Job?) {
-    javaClass.getDeclaredField("agentPulsePollJob").run {
-      isAccessible = true
-      set(this@setAgentPulsePollJobForTest, job)
-    }
-  }
-
-  private fun WearViewModel.agentPulsePollJobForTest(): Job? =
-    javaClass.getDeclaredField("agentPulsePollJob").run {
-      isAccessible = true
-      get(this@agentPulsePollJobForTest) as? Job
-    }
-
-  private fun WearRealtimeTalkClient.scopeForTest(): CoroutineScope =
-    javaClass.getDeclaredField("scope").run {
-      isAccessible = true
-      get(this@scopeForTest) as CoroutineScope
-    }
 }
